@@ -1,0 +1,10 @@
+# Handy app is fetched by bootstrap.sh (cloned upstream + patched), not committed.
+Handy/
+
+# Backend: never check in weights, venvs, or per-machine config
+local-llm-server/.venv/
+local-llm-server/model.env
+local-llm-server/*.log
+
+# macOS
+.DS_Store

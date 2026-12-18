@@ -1,0 +1,29 @@
+diff --git a/src-tauri/src/settings.rs b/src-tauri/src/settings.rs
+index 5fa6279..ac0d647 100644
+--- a/src-tauri/src/settings.rs
++++ b/src-tauri/src/settings.rs
+@@ -497,7 +497,10 @@ fn default_autostart_enabled() -> bool {
+ }
+ 
+ fn default_update_checks_enabled() -> bool {
+-    true
++    // Zero-egress build: ship with the GitHub update check OFF by default so a
++    // fresh install performs no background network call. Users can still opt in
++    // from the footer's update checker. (Upstream default is `true`.)
++    false
+ }
+ 
+ fn default_show_whats_new_on_update() -> bool {
+diff --git a/src-tauri/tauri.conf.json b/src-tauri/tauri.conf.json
+index 6aec21e..f226874 100644
+--- a/src-tauri/tauri.conf.json
++++ b/src-tauri/tauri.conf.json
+@@ -25,7 +25,7 @@
+   },
+   "bundle": {
+     "active": true,
+-    "createUpdaterArtifacts": true,
++    "createUpdaterArtifacts": false,
+     "targets": "all",
+     "resources": ["resources/**/*"],
+     "license": "MIT",

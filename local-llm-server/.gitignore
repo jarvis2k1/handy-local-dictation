@@ -1,0 +1,5 @@
+# Never check in secrets, venvs, or model weights.
+model.env
+.venv/
+*.log
+# Model weights live in the shared HF cache (~/.cache/huggingface), never here.
