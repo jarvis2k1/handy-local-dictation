@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 HANDY_REPO="https://github.com/cjpais/Handy"
-HANDY_COMMIT="38825767cf933f59b90209c3f3c5f1e3bbe98766"   # v0.9.1 + 2 (pinned)
+HANDY_COMMIT="bd77b22ee33231114da09aff91b37810b9d0e955"   # v0.10.3 (pinned)
 
 if [[ -d Handy/.git ]]; then
   echo "==> Handy/ already exists — leaving it as-is (delete it to re-bootstrap)."

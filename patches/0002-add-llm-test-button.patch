@@ -1,28 +1,24 @@
 diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
-index 31c0cae..a458a47 100644
+index 0c1cd4c..8a94db2 100644
 --- a/src-tauri/src/lib.rs
 +++ b/src-tauri/src/lib.rs
-@@ -246,6 +246,19 @@ fn initialize_core_logic(app_handle: &AppHandle) {
-                     Err(e) => log::error!("Failed to unload model via tray: {}", e),
-                 }
+@@ -321,6 +321,15 @@ fn initialize_core_logic(app_handle: &AppHandle) {
+                 transcription_manager.request_unload();
+                 log::info!("Model unloaded via tray.");
              }
 +            "toggle_post_process" => {
-+                // Flip the LLM post-processing master switch. The existing setter also
-+                // registers/unregisters the post-process hotkey to match, so this is the
-+                // single source of truth. Rebuild the menu so the checkmark reflects the
-+                // new state.
 +                let enabled = settings::get_settings(app).post_process_enabled;
 +                if let Err(e) =
 +                    shortcut::change_post_process_enabled_setting(app.clone(), !enabled)
 +                {
 +                    log::error!("Failed to toggle post-processing via tray: {}", e);
 +                }
-+                tray::update_tray_menu(app, None);
++                tray::rebuild_tray_menu(app);
 +            }
              "cancel" => {
                  use crate::utils::cancel_current_operation;
  
-@@ -565,6 +578,7 @@ pub fn run(cli_args: CliArgs) {
+@@ -728,6 +737,7 @@ pub fn run(cli_args: CliArgs) {
              shortcut::change_post_process_model_setting,
              shortcut::set_post_process_provider,
              shortcut::fetch_post_process_models,
@@ -31,72 +27,34 @@ index 31c0cae..a458a47 100644
              shortcut::update_post_process_prompt,
              shortcut::delete_post_process_prompt,
 diff --git a/src-tauri/src/llm_client.rs b/src-tauri/src/llm_client.rs
-index 2a06e17..3845c97 100644
+index 4974ee2..b5af47a 100644
 --- a/src-tauri/src/llm_client.rs
 +++ b/src-tauri/src/llm_client.rs
-@@ -96,11 +96,40 @@ fn build_headers(provider: &PostProcessProvider, api_key: &str) -> Result<Header
-     Ok(headers)
+@@ -224,9 +224,18 @@ struct ProviderClient {
+     headers: HeaderMap,
  }
  
--/// Create an HTTP client with provider-specific headers
-+/// Fail fast when nothing is listening on the endpoint (e.g. a local server that
-+/// isn't running), so post-processing falls back to the raw transcript immediately
-+/// instead of stalling the paste.
-+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
++/// Backstop for a server that accepts the connection but never answers: the
++/// shared client has only a connect timeout, and post-processing blocks the
++/// paste. Far above any real cleanup (a cold local 35B answers in ~5 s) so a
++/// slow but healthy model is never cut off and replaced by the raw transcript.
++const CHAT_TIMEOUT: Duration = Duration::from_secs(180);
 +
-+/// Upper bound on a chat completion. Post-processing blocks the paste, and reqwest has
-+/// no default timeout, so a server that accepts a connection but never answers hangs the
-+/// app indefinitely with nothing pasted.
-+///
-+/// This is a backstop for the *unattended* hang, not a latency budget: a user who is
-+/// simply waiting too long can already cancel (see "cancel stalled post-processing").
-+/// It is therefore deliberately far above any plausible legitimate completion —
-+/// a cold local 35B load plus a long dictation's cleanup measured ~5s on an M5 Max,
-+/// and cloud providers answer in seconds. The margin covers slower hardware, larger
-+/// models and loaded endpoints, because a cap that is too tight would silently discard
-+/// a legitimate cleanup and paste the raw transcript instead — the exact failure this
-+/// change exists to prevent.
-+const CHAT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
-+
-+/// Upper bound on listing models. This backs an interactive dropdown, so it must fail
-+/// fast — it deliberately does NOT inherit [`CHAT_TIMEOUT`], which would leave the UI
-+/// spinning for minutes.
-+const MODELS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-+
-+/// Create an HTTP client with provider-specific headers.
-+///
-+/// Only the connect timeout is set here: it is correct for every caller. The
-+/// per-request timeout is applied at each call site instead, because a chat completion
-+/// and a model-list lookup have very different acceptable latencies.
- fn create_client(provider: &PostProcessProvider, api_key: &str) -> Result<reqwest::Client, String> {
-     let headers = build_headers(provider, api_key)?;
-     reqwest::Client::builder()
-         .default_headers(headers)
-+        .connect_timeout(CONNECT_TIMEOUT)
-         .build()
-         .map_err(|e| format!("Failed to build HTTP client: {}", e))
- }
-@@ -189,6 +218,7 @@ pub async fn send_chat_completion_with_schema(
+ impl ProviderClient {
+     fn post(&self, url: &str) -> reqwest::RequestBuilder {
+-        self.client.post(url).headers(self.headers.clone())
++        self.client
++            .post(url)
++            .headers(self.headers.clone())
++            .timeout(CHAT_TIMEOUT)
+     }
  
-     let response = client
-         .post(&url)
-+        .timeout(CHAT_TIMEOUT)
-         .json(&request_body)
-         .send()
-         .await
-@@ -232,6 +262,7 @@ pub async fn fetch_models(
- 
-     let response = client
-         .get(&url)
-+        .timeout(MODELS_TIMEOUT)
-         .send()
-         .await
-         .map_err(|e| format!("Failed to fetch models: {}", e))?;
+     fn get(&self, url: &str) -> reqwest::RequestBuilder {
 diff --git a/src-tauri/src/shortcut/mod.rs b/src-tauri/src/shortcut/mod.rs
-index e20edfc..344f282 100644
+index 9152cd4..a6db179 100644
 --- a/src-tauri/src/shortcut/mod.rs
 +++ b/src-tauri/src/shortcut/mod.rs
-@@ -1103,6 +1103,130 @@ pub fn delete_post_process_prompt(app: AppHandle, id: String) -> Result<(), Stri
+@@ -1320,6 +1320,119 @@ pub fn delete_post_process_prompt(app: AppHandle, id: String) -> Result<(), Stri
      Ok(())
  }
  
@@ -185,26 +143,15 @@ index e20edfc..344f282 100644
 +        .cloned()
 +        .unwrap_or_default();
 +
-+    // Same reasoning settings the real cleanup path uses, so the test is representative.
-+    let (reasoning_effort, reasoning) = match provider.id.as_str() {
-+        "custom" => (Some("none".to_string()), None),
-+        "openrouter" => (
-+            None,
-+            Some(crate::llm_client::ReasoningConfig {
-+                effort: Some("none".to_string()),
-+                exclude: Some(true),
-+            }),
-+        ),
-+        _ => (None, None),
-+    };
++    // Same reasoning switch as the real cleanup path, so the test is representative.
++    let disable_reasoning = matches!(provider.id.as_str(), "custom" | "openrouter");
 +
 +    let reply = crate::llm_client::send_chat_completion(
 +        &provider,
 +        api_key,
 +        &model,
 +        POST_PROCESS_TEST_PROMPT.to_string(),
-+        reasoning_effort,
-+        reasoning,
++        disable_reasoning,
 +    )
 +    .await?
 +    .unwrap_or_default();
@@ -228,52 +175,64 @@ index e20edfc..344f282 100644
  #[specta::specta]
  pub async fn fetch_post_process_models(
 diff --git a/src-tauri/src/tray.rs b/src-tauri/src/tray.rs
-index 4751c35..ca6f584 100644
+index b2b2ccb..d199485 100644
 --- a/src-tauri/src/tray.rs
 +++ b/src-tauri/src/tray.rs
-@@ -252,6 +252,20 @@ pub fn update_tray_menu(app: &AppHandle, locale: Option<&str>) {
-     )
-     .expect("failed to create unload model item");
+@@ -70,6 +70,7 @@ struct MenuInputs {
+     downloaded_models: Vec<(String, String)>,
+     locale: String,
+     update_checks_enabled: bool,
++    post_process_enabled: bool,
+     /// The language submenu, when the selected model has languages to pick.
+     language: Option<LanguageMenu>,
+ }
+@@ -393,6 +394,7 @@ fn compute_desired(app: &AppHandle, icon_state: TrayIconState) -> TrayDesired {
+             downloaded_models,
+             locale: settings.app_language,
+             update_checks_enabled: settings.update_checks_enabled,
++            post_process_enabled: settings.post_process_enabled,
+             language,
+         },
+     }
+@@ -735,6 +737,17 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
+             None::<&str>,
+         )?;
  
-+    // Quick toggle for LLM post-processing (the cleanup step). Checked reflects the
-+    // current `post_process_enabled` setting; toggling it enables/disables the
-+    // post-process hotkey so the user can flip cleanup on/off without opening
-+    // settings — handy when the LLM server is unavailable.
-+    let post_process_i = CheckMenuItem::with_id(
-+        app,
-+        "toggle_post_process",
-+        "LLM Post-Processing",
-+        true,
-+        settings.post_process_enabled,
-+        None::<&str>,
-+    )
-+    .expect("failed to create post-processing toggle item");
++        // Checked mirrors post_process_enabled; toggling also (un)registers the
++        // post-process hotkey, so cleanup can be switched off when the LLM is down.
++        let post_process_i = CheckMenuItem::with_id(
++            app,
++            "toggle_post_process",
++            "LLM Post-Processing",
++            true,
++            inputs.post_process_enabled,
++            None::<&str>,
++        )?;
 +
-     let menu = match state {
-         TrayIconState::Recording | TrayIconState::Transcribing => {
-             let cancel_i = MenuItem::with_id(app, "cancel", &strings.cancel, true, None::<&str>)
-@@ -265,6 +279,8 @@ pub fn update_tray_menu(app: &AppHandle, locale: Option<&str>) {
-                     &separator(),
-                     &copy_last_transcript_i,
-                     &separator(),
-+                    &post_process_i,
-+                    &separator(),
-                     &settings_i,
-                     &check_updates_i,
-                     &separator(),
-@@ -282,6 +298,7 @@ pub fn update_tray_menu(app: &AppHandle, locale: Option<&str>) {
-                 &separator(),
+         let menu = Menu::with_items(
+             app,
+             &[
+@@ -744,6 +757,7 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
+                 &separator()?,
                  &model_submenu,
                  &unload_model_i,
 +                &post_process_i,
-                 &separator(),
+                 &separator()?,
                  &settings_i,
                  &check_updates_i,
+@@ -1058,6 +1072,7 @@ mod tests {
+             downloaded_models: vec![("small".to_string(), "Small".to_string())],
+             locale: "en".to_string(),
+             update_checks_enabled: true,
++            post_process_enabled: false,
+             language: None,
+         }
+     }
 diff --git a/src/bindings.ts b/src/bindings.ts
-index f31c730..49fb704 100644
+index fc9c6ac..b0e9a40 100644
 --- a/src/bindings.ts
 +++ b/src/bindings.ts
-@@ -256,6 +256,14 @@ async fetchPostProcessModels(providerId: string) : Promise<Result<string[], stri
+@@ -304,6 +304,14 @@ async fetchPostProcessModels(providerId: string) : Promise<Result<string[], stri
      else return { status: "error", error: e  as any };
  }
  },
@@ -288,28 +247,32 @@ index f31c730..49fb704 100644
  async addPostProcessPrompt(name: string, prompt: string) : Promise<Result<LLMPrompt, string>> {
      try {
      return { status: "ok", data: await TAURI_INVOKE("add_post_process_prompt", { name, prompt }) };
-@@ -979,6 +987,7 @@ export type PaginatedHistory = { entries: HistoryEntry[]; has_more: boolean }
- export type PasteMethod = "ctrl_v" | "direct" | "none" | "shift_insert" | "ctrl_shift_v" | "external_script"
- export type PermissionAccess = "allowed" | "denied" | "unknown"
- export type PostProcessProvider = { id: string; label: string; base_url: string; allow_base_url_edit?: boolean; models_endpoint?: string | null; supports_structured_output?: boolean }
+@@ -1393,6 +1401,7 @@ export type PostProcessApiFormat =
+  */
+ "anthropic"
+ export type PostProcessProvider = { id: string; label: string; base_url: string; allow_base_url_edit?: boolean; models_endpoint?: string | null; supports_structured_output?: boolean; api_format?: PostProcessApiFormat }
 +export type PostProcessTestResult = { reply: string; model: string; latency_ms: number }
- export type RecordingRetentionPeriod = "never" | "preserve_limit" | "days_3" | "weeks_2" | "months_3"
- export type SecretMap = Partial<{ [key in string]: string }>
- export type ShortcutBinding = { id: string; name: string; description: string; default_binding: string; current_binding: string }
+ /**
+  * Recording phase events for windows that follow along (onboarding's Try it).
+  */
 diff --git a/src/components/settings/post-processing/PostProcessingSettings.tsx b/src/components/settings/post-processing/PostProcessingSettings.tsx
-index 371a844..94ead64 100644
+index a2f8b71..a65efdc 100644
 --- a/src/components/settings/post-processing/PostProcessingSettings.tsx
 +++ b/src/components/settings/post-processing/PostProcessingSettings.tsx
-@@ -1,7 +1,7 @@
+@@ -1,7 +1,11 @@
  import React, { useEffect, useState } from "react";
  import { Trans, useTranslation } from "react-i18next";
  import { RefreshCcw } from "lucide-react";
--import { commands } from "@/bindings";
-+import { commands, type PostProcessTestResult } from "@/bindings";
+-import { commands, type PostProcessApiFormat } from "@/bindings";
++import {
++  commands,
++  type PostProcessApiFormat,
++  type PostProcessTestResult,
++} from "@/bindings";
  
  import { Alert } from "../../ui/Alert";
  import {
-@@ -22,6 +22,58 @@ import { usePostProcessProviderState } from "../PostProcessingSettingsApi/usePos
+@@ -22,6 +26,64 @@ import { usePostProcessProviderState } from "../PostProcessingSettingsApi/usePos
  import { ShortcutInput } from "../ShortcutInput";
  import { useSettings } from "../../../hooks/useSettings";
  
@@ -321,6 +284,7 @@ index 371a844..94ead64 100644
 +  providerId,
 +  disabled,
 +}) => {
++  const { t } = useTranslation();
 +  const [isTesting, setIsTesting] = useState(false);
 +  const [result, setResult] = useState<PostProcessTestResult | null>(null);
 +  const [error, setError] = useState<string | null>(null);
@@ -344,10 +308,12 @@ index 371a844..94ead64 100644
 +    <div className="flex flex-col gap-2">
 +      <div className="flex items-center gap-2">
 +        <Button onClick={runTest} disabled={disabled || isTesting} variant="secondary">
-+          {isTesting ? "Testing…" : "Test model"}
++          {isTesting
++            ? t("settings.postProcessing.api.test.testing")
++            : t("settings.postProcessing.api.test.button")}
 +        </Button>
 +        <span className="text-xs opacity-60">
-+          Sends a real prompt and shows the model's reply.
++          {t("settings.postProcessing.api.test.hint")}
 +        </span>
 +      </div>
 +      {result && (
@@ -355,7 +321,10 @@ index 371a844..94ead64 100644
 +          <div className="flex flex-col gap-1">
 +            <span className="text-sm">“{result.reply}”</span>
 +            <span className="text-xs opacity-70">
-+              {result.model} · {result.latency_ms} ms
++              {t("settings.postProcessing.api.test.meta", {
++                model: result.model,
++                ms: result.latency_ms,
++              })}
 +            </span>
 +          </div>
 +        </Alert>
@@ -368,14 +337,14 @@ index 371a844..94ead64 100644
  const PostProcessingSettingsApiComponent: React.FC = () => {
    const { t } = useTranslation();
    const state = usePostProcessProviderState();
-@@ -139,6 +191,23 @@ const PostProcessingSettingsApiComponent: React.FC = () => {
+@@ -177,6 +239,23 @@ const PostProcessingSettingsApiComponent: React.FC = () => {
            </div>
          </SettingContainer>
        )}
 +      {state.selectedProviderId && (
 +        <SettingContainer
-+          title="Test connection"
-+          description="Send a real prompt to the model and show its reply, to confirm it is loaded and generating — not just reachable."
++          title={t("settings.postProcessing.api.test.title")}
++          description={t("settings.postProcessing.api.test.description")}
 +          descriptionMode="tooltip"
 +          layout="stacked"
 +          grouped={true}
@@ -392,3 +361,22 @@ index 371a844..94ead64 100644
      </>
    );
  };
+diff --git a/src/i18n/locales/en/translation.json b/src/i18n/locales/en/translation.json
+index b3be592..9066bce 100644
+--- a/src/i18n/locales/en/translation.json
++++ b/src/i18n/locales/en/translation.json
+@@ -668,6 +668,14 @@
+           "placeholderWithOptions": "Search or select a model",
+           "placeholderNoOptions": "Type a model name",
+           "refreshModels": "Refresh models"
++        },
++        "test": {
++          "title": "Test connection",
++          "description": "Send a real prompt to the model and show its reply, to confirm it is loaded and generating — not just reachable.",
++          "button": "Test model",
++          "testing": "Testing…",
++          "hint": "Sends a real prompt and shows the model's reply.",
++          "meta": "{{model}} · {{ms}} ms"
+         }
+       },
+       "prompts": {

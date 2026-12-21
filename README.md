@@ -61,7 +61,7 @@ Zero-egress proof: **[ZERO-EGRESS.md](ZERO-EGRESS.md)**.
 
 ## Status (verified on this build host — MacBook Pro M5 Max, macOS 26.5.1)
 
-- ✅ Handy built from source → `Handy.app` + `Handy_0.9.1_aarch64.dmg`
+- ✅ Handy built from source → `Handy.app` (upstream v0.10.3 + `patches/`)
 - ✅ Local backend serving Qwen3.6-35B-A3B (MLX 8-bit) on loopback
 - ✅ Cleanup verified end-to-end in **German and English**, proper nouns preserved,
   no thinking-token leakage

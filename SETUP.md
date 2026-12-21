@@ -63,7 +63,8 @@ rustc 1.97, bun 1.3.14, cmake 4.0.
 ./bootstrap.sh          # clones upstream Handy at the pinned commit, applies patches/
 cd Handy
 bun install
-CMAKE_POLICY_VERSION_MINIMUM=3.5 bun run tauri build
+CMAKE_POLICY_VERSION_MINIMUM=3.5 bun run tauri build --bundles app
+cd .. && ./sign-and-install.sh   # stable signature → permissions survive rebuilds
 ```
 
 `CMAKE_POLICY_VERSION_MINIMUM=3.5` is needed because a native audio/whisper
@@ -71,11 +72,14 @@ dependency ships pre-3.5 CMake policy. Output:
 
 ```
 Handy/src-tauri/target/release/bundle/macos/Handy.app
-Handy/src-tauri/target/release/bundle/dmg/Handy_0.9.1_aarch64.dmg
 ```
 
-Install by dragging `Handy.app` to `/Applications` (or open the DMG). On first
-launch, grant **Microphone** and **Accessibility** permissions (System Settings →
+`sign-and-install.sh` signs it with your Apple Development certificate (or the
+self-signed one from `./setup-signing.sh`) and installs it to `/Applications`,
+keeping the previous build at `~/Applications/Handy-previous.app`. An unsigned
+(ad-hoc) build gets a new identity on every rebuild, and macOS then silently
+drops the Accessibility grant — hotkeys stop working. On the first signed
+install, grant **Microphone** and **Accessibility** permissions (System Settings →
 Privacy & Security) — Accessibility is required to paste at the cursor system-wide.
 
 ### The one patch (already applied in this tree)
